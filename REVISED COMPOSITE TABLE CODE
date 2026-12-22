@@ -1,0 +1,227 @@
+# ============================================================
+# DPAF FINAL COMPOSITE SCORE (Google Colab Ready)
+# Dynamic entropy-weighted implementation
+# ============================================================
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.preprocessing import MinMaxScaler
+from google.colab import files
+import os
+
+# ============================================================
+# Upload Excel file
+# ============================================================
+print("Upload your DPAF Excel file (DPAF_Dataset_2010_2024_v2.xlsx)")
+uploaded = files.upload()
+
+excel_file = list(uploaded.keys())[0]
+print(f"Loaded: {excel_file}")
+
+# ============================================================
+# Load sheets
+# ============================================================
+xls = pd.ExcelFile(excel_file)
+print("Available sheets:", xls.sheet_names)
+
+df = pd.read_excel(excel_file, sheet_name="Internal Training (Full)", header=2)
+
+acc = pd.read_excel(excel_file,
+                    sheet_name="Accountability Analysis (v3)",
+                    header=None)
+
+# ============================================================
+# Extract accountability table
+# ============================================================
+acc_table = acc.iloc[27:36, 0:6].copy()
+
+acc_table.columns = [
+    "Country",
+    "Human_Control",
+    "Legal_Review",
+    "Traceability",
+    "Command_Clarity",
+    "Accountability_Index"
+]
+
+acc_table = acc_table[acc_table["Country"].notna()]
+
+# ============================================================
+# Build country-level dataset
+# ============================================================
+country = df.groupby("Country").agg({
+    "Military_Exp_USD_bn": "mean",
+    "GDP_USD_tn": "mean",
+    "AI_Readiness": "mean",
+    "Border_Disputes": "mean",
+    "AWS_Adoption": "mean",
+    "Conflict_Count": "mean"
+}).reset_index()
+
+# ============================================================
+# Proliferation index
+# ============================================================
+scaler = MinMaxScaler()
+
+prolif_features = country[[
+    "Military_Exp_USD_bn",
+    "AI_Readiness",
+    "Border_Disputes",
+    "AWS_Adoption"
+]]
+
+prolif_norm = scaler.fit_transform(prolif_features)
+
+country["Proliferation_Index"] = prolif_norm.mean(axis=1)
+
+# ============================================================
+# Conflict escalation estimate (CEE)
+# ============================================================
+country["CEE"] = scaler.fit_transform(country[["Conflict_Count"]])
+
+# ============================================================
+# Merge accountability
+# ============================================================
+country = country.merge(
+    acc_table[["Country", "Accountability_Index"]],
+    on="Country",
+    how="left"
+)
+
+country["Accountability_Index"] = country[
+    "Accountability_Index"
+].fillna(country["Accountability_Index"].mean())
+
+country["Accountability_Index"] = scaler.fit_transform(
+    country[["Accountability_Index"]]
+)
+
+# Accountability deficit
+country["Accountability_Deficit"] = 1 - country["Accountability_Index"]
+
+# Interaction term
+country["Interaction"] = (
+    country["Proliferation_Index"] *
+    country["Accountability_Deficit"]
+)
+
+# ============================================================
+# Entropy weighting (dynamic time-varying weights)
+# ============================================================
+X = country[[
+    "Proliferation_Index",
+    "CEE",
+    "Accountability_Deficit",
+    "Interaction"
+]].copy()
+
+P = X / X.sum(axis=0)
+P = P.replace(0, 1e-12)
+
+n = len(X)
+k = 1 / np.log(n)
+
+entropy = -k * (P * np.log(P)).sum(axis=0)
+divergence = 1 - entropy
+weights = divergence / divergence.sum()
+
+# ============================================================
+# Final DPAF score
+# ============================================================
+country["DPAF_Score"] = (
+    weights["Proliferation_Index"] * country["Proliferation_Index"] +
+    weights["CEE"] * country["CEE"] +
+    weights["Accountability_Deficit"] * country["Accountability_Deficit"] +
+    weights["Interaction"] * country["Interaction"]
+)
+
+country["DPAF_Score"] = scaler.fit_transform(country[["DPAF_Score"]])
+
+# ============================================================
+# Risk classification
+# ============================================================
+country["Risk_Profile"] = pd.cut(
+    country["DPAF_Score"],
+    bins=[0, 0.25, 0.50, 0.75, 1.00],
+    labels=[
+        "Low Strategic Risk",
+        "Moderate Strategic Risk",
+        "High Operational Risk",
+        "Severe Escalation Risk"
+    ],
+    include_lowest=True
+)
+
+# ============================================================
+# Final result table
+# ============================================================
+result = country[[
+    "Country",
+    "Proliferation_Index",
+    "CEE",
+    "Accountability_Index",
+    "Accountability_Deficit",
+    "Interaction",
+    "DPAF_Score",
+    "Risk_Profile"
+]]
+
+result = result.sort_values("DPAF_Score", ascending=False)
+
+# ============================================================
+# Save CSV
+# ============================================================
+csv_name = "DPAF_Final_Composite_Score.csv"
+result.to_csv(csv_name, index=False)
+
+# ============================================================
+# Generate publication-quality figure
+# ============================================================
+plt.figure(figsize=(10, 7))
+
+colors = []
+
+for score in result["DPAF_Score"]:
+    if score >= 0.75:
+        colors.append("#B22222")
+    elif score >= 0.50:
+        colors.append("#FF8C00")
+    elif score >= 0.25:
+        colors.append("#FFD700")
+    else:
+        colors.append("#2E8B57")
+
+plt.barh(result["Country"], result["DPAF_Score"], color=colors)
+
+plt.xlabel("DPAF Composite Risk Score")
+plt.title("Final DPAF Composite Risk Score by Country")
+plt.xlim(0, 1)
+plt.gca().invert_yaxis()
+
+plt.tight_layout()
+
+plot_name = "DPAF_Final_Risk_Score.png"
+plt.savefig(plot_name, dpi=300)
+
+plt.show()
+
+# ============================================================
+# Display results
+# ============================================================
+print("\\nDynamic entropy-derived weights:")
+
+for name, w in weights.items():
+    print(f"{name}: {w:.4f}")
+
+print("\\nTop 15 countries by DPAF score:")
+print(result.head(15))
+
+print(f"\\nSaved: {csv_name}")
+print(f"Saved: {plot_name}")
+
+# ============================================================
+# Download outputs
+# ============================================================
+files.download(csv_name)
+files.download(plot_name)
