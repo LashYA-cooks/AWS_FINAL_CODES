@@ -1,0 +1,415 @@
+"""
+╔══════════════════════════════════════════════════════════════════════════════╗
+║         DPAF — PROLIFERATION MODEL  (Full ML Pipeline)                      ║
+║         Autonomous Weapon Systems Research                                   ║
+║                                                                              ║
+║  OUTPUTS PRODUCED:                                                           ║
+║   1. Temporal Split Validation results                                       ║
+║   2. Hyperparameter Tuning (best params via GridSearchCV)                    ║
+║   3. ROC-AUC score + ROC Curve plot                                          ║
+║   4. Feature Importance plot                                                 ║
+║   5. SHAP Summary plot                                                       ║
+║   6. Robustness Check — Model A (2010–2024) vs Model B (2017–2024 OBS only)  ║
+║   7. Full Proliferation Index for all countries                              ║
+║   8. Classification Report + Confusion Matrix                                ║
+║                                                                              ║
+║  REQUIREMENTS:                                                               ║
+║   pip install xgboost shap scikit-learn pandas numpy matplotlib openpyxl     ║
+║                                                                              ║
+║  HOW TO RUN:                                                                 ║
+║   1. Place this script in the same folder as DPAF_Dataset_2010_2024_v2.xlsx  ║
+║   2. Open terminal/command prompt in that folder                             ║
+║   3. Run:  python DPAF_Proliferation_Model.py                                ║
+║   4. All plots saved as PNG files + results printed to console               ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+"""
+ 
+# ─── IMPORTS ──────────────────────────────────────────────────────────────────
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+import warnings
+warnings.filterwarnings('ignore')
+ 
+from xgboost import XGBClassifier
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
+from sklearn.metrics import (
+    accuracy_score, classification_report, confusion_matrix,
+    roc_auc_score, roc_curve, ConfusionMatrixDisplay
+)
+import shap
+ 
+# ─── CONFIGURATION ────────────────────────────────────────────────────────────
+EXCEL_FILE  = "DPAF_Dataset_2010_2024_v2.xlsx"
+SHEET_INT   = "Internal Training (Full)"          # Model A internal
+SHEET_EXT   = "External Testing (Full)"           # Model A external
+SHEET_INT_B = "Internal Training (OBS Only)"      # Model B internal
+SHEET_EXT_B = "External Testing (OBS Only)"       # Model B external
+ 
+FEATURES    = ["Military_Exp_USD_bn", "GDP_USD_tn",
+               "AI_Readiness", "Conflict_Count", "Border_Disputes"]
+TARGET      = "AWS_Adoption"
+YEAR_COL    = "Year"
+TRAIN_CUTOFF = 2020          # temporal split: train ≤ 2020, test > 2020
+ 
+PLOT_STYLE  = {
+    "figure.facecolor":  "#0F1923",
+    "axes.facecolor":    "#0F1923",
+    "axes.edgecolor":    "#3A4A5C",
+    "axes.labelcolor":   "#C8D8E8",
+    "xtick.color":       "#C8D8E8",
+    "ytick.color":       "#C8D8E8",
+    "text.color":        "#C8D8E8",
+    "grid.color":        "#1E2D3D",
+    "grid.linestyle":    "--",
+    "grid.alpha":        0.5,
+    "font.family":       "DejaVu Sans",
+}
+ACCENT   = "#00C9A7"
+ACCENT2  = "#FF6B6B"
+ACCENT3  = "#FFD93D"
+NAVY     = "#1F3864"
+ 
+plt.rcParams.update(PLOT_STYLE)
+ 
+# ─── HELPER FUNCTIONS ─────────────────────────────────────────────────────────
+ 
+def load_sheet(sheet_name):
+    """Load a sheet, drop rows with missing features/target."""
+    df = pd.read_excel(EXCEL_FILE, sheet_name=sheet_name, header=2)
+    df.columns = df.columns.str.strip()
+    df = df.dropna(subset=FEATURES + [TARGET, YEAR_COL])
+    df[TARGET] = df[TARGET].astype(int)
+    return df
+ 
+ 
+def temporal_split(df, cutoff=TRAIN_CUTOFF):
+    """Split by year: train on past, test on future."""
+    train = df[df[YEAR_COL] <= cutoff]
+    test  = df[df[YEAR_COL] >  cutoff]
+    return (train[FEATURES], train[TARGET],
+            test[FEATURES],  test[TARGET])
+ 
+ 
+def tune_xgboost(X_train, y_train):
+    """
+    GridSearchCV hyperparameter tuning.
+    Returns best estimator and best params.
+    """
+    print("\n  Running hyperparameter tuning (this may take ~1–2 minutes)...")
+    param_grid = {
+        "max_depth":     [3, 5, 7],
+        "n_estimators":  [50, 100, 200],
+        "learning_rate": [0.01, 0.1, 0.3],
+        "subsample":     [0.8, 1.0],
+        "min_child_weight": [1, 3],
+    }
+    base = XGBClassifier(
+        use_label_encoder=False,
+        eval_metric="logloss",
+        random_state=42
+    )
+    cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
+    grid = GridSearchCV(base, param_grid, cv=cv,
+                        scoring="roc_auc", n_jobs=-1, verbose=0)
+    grid.fit(X_train, y_train)
+    print(f"  Best params : {grid.best_params_}")
+    print(f"  Best CV AUC : {grid.best_score_:.4f}")
+    return grid.best_estimator_, grid.best_params_
+ 
+ 
+def evaluate_model(model, X_test, y_test, label=""):
+    """Print classification report and return metrics dict."""
+    y_pred = model.predict(X_test)
+    y_prob = model.predict_proba(X_test)[:, 1]
+    acc    = accuracy_score(y_test, y_pred)
+    auc    = roc_auc_score(y_test, y_prob)
+    print(f"\n  ── {label} ──")
+    print(f"  Accuracy : {acc:.4f}")
+    print(f"  ROC-AUC  : {auc:.4f}")
+    print(classification_report(y_test, y_pred, zero_division=0))
+    return {"label": label, "accuracy": acc, "auc": auc,
+            "y_test": y_test, "y_prob": y_prob, "y_pred": y_pred}
+ 
+ 
+# ─── PLOT 1: ROC CURVE ────────────────────────────────────────────────────────
+ 
+def plot_roc(results_list):
+    """Overlay ROC curves for Model A and Model B."""
+    fig, ax = plt.subplots(figsize=(7, 6))
+    colors = [ACCENT, ACCENT3]
+    for res, col in zip(results_list, colors):
+        fpr, tpr, _ = roc_curve(res["y_test"], res["y_prob"])
+        ax.plot(fpr, tpr, color=col, lw=2.5,
+                label=f'{res["label"]}  (AUC = {res["auc"]:.3f})')
+    ax.plot([0,1],[0,1], "--", color="#3A4A5C", lw=1.5, label="Random (AUC = 0.500)")
+    ax.fill_between(*roc_curve(results_list[0]["y_test"],
+                               results_list[0]["y_prob"])[:2],
+                    alpha=0.08, color=ACCENT)
+    ax.set_xlabel("False Positive Rate", fontsize=11)
+    ax.set_ylabel("True Positive Rate",  fontsize=11)
+    ax.set_title("ROC Curve — AWS Proliferation Model\n(Robustness: Model A vs Model B)",
+                 fontsize=12, fontweight="bold", pad=14)
+    ax.legend(loc="lower right", fontsize=9,
+              facecolor="#1A2535", edgecolor="#3A4A5C")
+    ax.set_xlim([0,1]); ax.set_ylim([0,1.02])
+    ax.grid(True)
+    plt.tight_layout()
+    plt.savefig("plot1_roc_curve.png", dpi=150, bbox_inches="tight")
+    plt.close()
+    print("  Saved → plot1_roc_curve.png")
+ 
+ 
+# ─── PLOT 2: FEATURE IMPORTANCE ───────────────────────────────────────────────
+ 
+def plot_feature_importance(model, label="Model A"):
+    importance = model.feature_importances_
+    idx        = np.argsort(importance)
+    colors_bar = [ACCENT if i == idx[-1] else "#2A5A8C" for i in range(len(FEATURES))]
+    colors_bar = [colors_bar[i] for i in idx]
+ 
+    fig, ax = plt.subplots(figsize=(8, 5))
+    bars = ax.barh([FEATURES[i] for i in idx], importance[idx],
+                   color=colors_bar, edgecolor="#0F1923", height=0.6)
+    for bar, val in zip(bars, importance[idx]):
+        ax.text(bar.get_width() + 0.005, bar.get_y() + bar.get_height()/2,
+                f"{val:.3f}", va="center", fontsize=9, color="#C8D8E8")
+    ax.set_xlabel("Feature Importance (Gain)", fontsize=11)
+    ax.set_title(f"Feature Importance — XGBoost Proliferation Model\n{label}",
+                 fontsize=12, fontweight="bold", pad=14)
+    ax.set_xlim([0, max(importance) * 1.18])
+    highlight = mpatches.Patch(color=ACCENT, label="Highest importance feature")
+    ax.legend(handles=[highlight], fontsize=9,
+              facecolor="#1A2535", edgecolor="#3A4A5C")
+    ax.grid(True, axis="x")
+    plt.tight_layout()
+    plt.savefig(f"plot2_feature_importance_{label.replace(' ','_')}.png",
+                dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  Saved → plot2_feature_importance_{label.replace(' ','_')}.png")
+ 
+ 
+# ─── PLOT 3: SHAP SUMMARY ─────────────────────────────────────────────────────
+ 
+def plot_shap(model, X_test, label="Model A"):
+    explainer   = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(X_test)
+ 
+    # Beeswarm plot
+    fig, ax = plt.subplots(figsize=(9, 5))
+    plt.sca(ax)
+    shap.summary_plot(shap_values, X_test,
+                      plot_type="dot", show=False,
+                      color_bar=True)
+    plt.title(f"SHAP Summary Plot — AWS Proliferation Model\n{label}",
+              fontsize=12, fontweight="bold", pad=14, color="#C8D8E8")
+    plt.tight_layout()
+    plt.savefig(f"plot3_shap_summary_{label.replace(' ','_')}.png",
+                dpi=150, bbox_inches="tight",
+                facecolor="#0F1923")
+    plt.close()
+    print(f"  Saved → plot3_shap_summary_{label.replace(' ','_')}.png")
+ 
+    # Bar plot (mean |SHAP|)
+    fig, ax = plt.subplots(figsize=(8, 5))
+    mean_shap = np.abs(shap_values).mean(axis=0)
+    idx = np.argsort(mean_shap)
+    ax.barh([FEATURES[i] for i in idx], mean_shap[idx],
+            color=ACCENT2, edgecolor="#0F1923", height=0.6)
+    ax.set_xlabel("Mean |SHAP Value| (average impact on model output)", fontsize=10)
+    ax.set_title(f"SHAP Feature Impact (Bar) — {label}",
+                 fontsize=12, fontweight="bold", pad=14)
+    ax.grid(True, axis="x")
+    plt.tight_layout()
+    plt.savefig(f"plot3b_shap_bar_{label.replace(' ','_')}.png",
+                dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  Saved → plot3b_shap_bar_{label.replace(' ','_')}.png")
+ 
+    return shap_values
+ 
+ 
+# ─── PLOT 4: CONFUSION MATRIX ─────────────────────────────────────────────────
+ 
+def plot_confusion(results, label="Model A"):
+    cm  = confusion_matrix(results["y_test"], results["y_pred"])
+    fig, ax = plt.subplots(figsize=(5, 4))
+    disp = ConfusionMatrixDisplay(cm, display_labels=["No AWS (0)", "AWS (1)"])
+    disp.plot(ax=ax, colorbar=False,
+              cmap="Blues")
+    ax.set_title(f"Confusion Matrix — {label}",
+                 fontsize=12, fontweight="bold", pad=12)
+    plt.tight_layout()
+    plt.savefig(f"plot4_confusion_matrix_{label.replace(' ','_')}.png",
+                dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  Saved → plot4_confusion_matrix_{label.replace(' ','_')}.png")
+ 
+ 
+# ─── PLOT 5: ROBUSTNESS COMPARISON ───────────────────────────────────────────
+ 
+def plot_robustness(res_a, res_b):
+    metrics  = ["Accuracy", "ROC-AUC"]
+    vals_a   = [res_a["accuracy"], res_a["auc"]]
+    vals_b   = [res_b["accuracy"], res_b["auc"]]
+    x        = np.arange(len(metrics))
+    width    = 0.32
+ 
+    fig, ax = plt.subplots(figsize=(7, 5))
+    b1 = ax.bar(x - width/2, vals_a, width, label="Model A (2010–2024 full)",
+                color=ACCENT,  edgecolor="#0F1923", zorder=3)
+    b2 = ax.bar(x + width/2, vals_b, width, label="Model B (2017–2024 OBS only)",
+                color=ACCENT3, edgecolor="#0F1923", zorder=3)
+    for bar in list(b1) + list(b2):
+        ax.text(bar.get_x() + bar.get_width()/2,
+                bar.get_height() + 0.015,
+                f"{bar.get_height():.3f}",
+                ha="center", va="bottom", fontsize=9, color="#C8D8E8")
+    ax.set_xticks(x); ax.set_xticklabels(metrics, fontsize=11)
+    ax.set_ylim([0, 1.15])
+    ax.set_ylabel("Score", fontsize=11)
+    ax.set_title("Robustness Check — Model A vs Model B\n(Interpolated vs Observed-Only Data)",
+                 fontsize=12, fontweight="bold", pad=14)
+    ax.legend(facecolor="#1A2535", edgecolor="#3A4A5C", fontsize=9)
+    ax.grid(True, axis="y", zorder=0)
+    ax.axhline(0.5, color=ACCENT2, lw=1.2, ls="--", alpha=0.6, label="Random baseline")
+    note = ("If bars are similar → interpolation is defensible.\n"
+            "If diverge significantly → report as limitation.")
+    ax.text(0.5, 0.03, note, transform=ax.transAxes,
+            ha="center", fontsize=8, color="#8899AA", style="italic")
+    plt.tight_layout()
+    plt.savefig("plot5_robustness_check.png", dpi=150, bbox_inches="tight")
+    plt.close()
+    print("  Saved → plot5_robustness_check.png")
+ 
+ 
+# ─── PROLIFERATION INDEX TABLE ────────────────────────────────────────────────
+ 
+def compute_proliferation_index(model, df):
+    """Compute per-country mean proliferation probability."""
+    X    = df[FEATURES]
+    prob = model.predict_proba(X)[:, 1]
+    df   = df.copy()
+    df["Proliferation_Index"] = prob
+    country_idx = (df.groupby("Country")["Proliferation_Index"]
+                     .mean()
+                     .reset_index()
+                     .sort_values("Proliferation_Index", ascending=False))
+    return country_idx
+ 
+ 
+# ─── HYPERPARAMETER TABLE PRINTOUT ───────────────────────────────────────────
+ 
+def print_best_params_table(params_a, params_b):
+    print("\n" + "═"*58)
+    print("  HYPERPARAMETER TUNING RESULTS")
+    print("═"*58)
+    print(f"  {'Parameter':<22} {'Model A':>16} {'Model B':>16}")
+    print("─"*58)
+    all_keys = sorted(set(list(params_a.keys()) + list(params_b.keys())))
+    for k in all_keys:
+        print(f"  {k:<22} {str(params_a.get(k,'—')):>16} {str(params_b.get(k,'—')):>16}")
+    print("═"*58)
+ 
+ 
+# ══════════════════════════════════════════════════════════════════════════════
+#  MAIN PIPELINE
+# ══════════════════════════════════════════════════════════════════════════════
+ 
+def main():
+    print("\n" + "═"*60)
+    print("  DPAF PROLIFERATION MODEL — FULL ML PIPELINE")
+    print("═"*60)
+ 
+    # ── Load data ─────────────────────────────────────────────────────────────
+    print("\n[1/7] Loading datasets from Excel...")
+    df_int_A = load_sheet(SHEET_INT)
+    df_ext_A = load_sheet(SHEET_EXT)
+    df_int_B = load_sheet(SHEET_INT_B)
+    df_ext_B = load_sheet(SHEET_EXT_B)
+    print(f"  Internal A : {len(df_int_A)} rows  |  External A : {len(df_ext_A)} rows")
+    print(f"  Internal B : {len(df_int_B)} rows  |  External B : {len(df_ext_B)} rows")
+ 
+    # ── Temporal split ────────────────────────────────────────────────────────
+    print(f"\n[2/7] Temporal split (train ≤ {TRAIN_CUTOFF}, test > {TRAIN_CUTOFF})...")
+    X_tr_A, y_tr_A, X_te_A, y_te_A = temporal_split(df_int_A)
+    X_tr_B, y_tr_B, X_te_B, y_te_B = temporal_split(df_int_B)
+    print(f"  Model A — Train: {len(X_tr_A)} rows | Test: {len(X_te_A)} rows")
+    print(f"  Model B — Train: {len(X_tr_B)} rows | Test: {len(X_te_B)} rows")
+ 
+    # ── Hyperparameter tuning ─────────────────────────────────────────────────
+    print("\n[3/7] Hyperparameter tuning...")
+    print("  → Model A (full 2010–2024 interpolated):")
+    model_A, params_A = tune_xgboost(X_tr_A, y_tr_A)
+    print("  → Model B (2017–2024 observed only):")
+    model_B, params_B = tune_xgboost(X_tr_B, y_tr_B)
+    print_best_params_table(params_A, params_B)
+ 
+    # ── Evaluation ────────────────────────────────────────────────────────────
+    print("\n[4/7] Model evaluation...")
+    # Internal test set evaluation
+    res_A = evaluate_model(model_A, X_te_A, y_te_A,
+                           "Model A — Internal Test (temporal split)")
+    res_B = evaluate_model(model_B, X_te_B, y_te_B,
+                           "Model B — Internal Test (temporal split)")
+    # External validation set evaluation
+    res_A_ext = evaluate_model(model_A, df_ext_A[FEATURES], df_ext_A[TARGET],
+                               "Model A — External Validation")
+    res_B_ext = evaluate_model(model_B, df_ext_B[FEATURES], df_ext_B[TARGET],
+                               "Model B — External Validation")
+ 
+    # ── Proliferation Index ───────────────────────────────────────────────────
+    print("\n[5/7] Computing Proliferation Index (country-level)...")
+    pi_A = compute_proliferation_index(model_A, df_ext_A)
+    pi_B = compute_proliferation_index(model_B, df_ext_B)
+    print("\n  PROLIFERATION INDEX — Model A (External Countries, sorted):")
+    print(pi_A.to_string(index=False))
+    print("\n  PROLIFERATION INDEX — Model B (External Countries, sorted):")
+    print(pi_B.to_string(index=False))
+    pi_A.to_csv("proliferation_index_ModelA.csv", index=False)
+    pi_B.to_csv("proliferation_index_ModelB.csv", index=False)
+    print("\n  Saved → proliferation_index_ModelA.csv")
+    print("  Saved → proliferation_index_ModelB.csv")
+ 
+    # ── Plots ─────────────────────────────────────────────────────────────────
+    print("\n[6/7] Generating plots...")
+ 
+    # Plot 1: ROC Curves (Model A vs B on internal test)
+    plot_roc([res_A, res_B])
+ 
+    # Plot 2: Feature Importance
+    plot_feature_importance(model_A, "Model A (2010-2024)")
+    plot_feature_importance(model_B, "Model B (2017-2024 OBS)")
+ 
+    # Plot 3: SHAP
+    plot_shap(model_A, X_te_A, "Model A (2010-2024)")
+    plot_shap(model_B, X_te_B, "Model B (2017-2024 OBS)")
+ 
+    # Plot 4: Confusion Matrix
+    plot_confusion(res_A, "Model A (2010-2024)")
+    plot_confusion(res_B, "Model B (2017-2024 OBS)")
+ 
+    # Plot 5: Robustness Comparison
+    plot_robustness(res_A, res_B)
+ 
+    # ── Summary ───────────────────────────────────────────────────────────────
+    print("\n[7/7] FINAL SUMMARY")
+    print("═"*60)
+    print(f"  {'':30} {'Model A':>12} {'Model B':>12}")
+    print("─"*60)
+    print(f"  {'Accuracy (internal test)':30} {res_A['accuracy']:>12.4f} {res_B['accuracy']:>12.4f}")
+    print(f"  {'ROC-AUC  (internal test)':30} {res_A['auc']:>12.4f} {res_B['auc']:>12.4f}")
+    print(f"  {'Accuracy (external valid)':30} {res_A_ext['accuracy']:>12.4f} {res_B_ext['accuracy']:>12.4f}")
+    print(f"  {'ROC-AUC  (external valid)':30} {res_A_ext['auc']:>12.4f} {res_B_ext['auc']:>12.4f}")
+    print("═"*60)
+    verdict = ("✔  Results are consistent → interpolation approach is DEFENSIBLE."
+               if abs(res_A['auc'] - res_B['auc']) < 0.08
+               else "⚠  Results diverge → acknowledge interpolation as a LIMITATION.")
+    print(f"\n  ROBUSTNESS VERDICT: {verdict}")
+    print("\n  All plots saved to current directory.")
+    print("  Copy results into your paper's Proliferation Results section.\n")
+ 
+ 
+if __name__ == "__main__":
+    main()
