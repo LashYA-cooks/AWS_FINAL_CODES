@@ -1,0 +1,391 @@
+import os
+os.chdir('/content')
+ 
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+from sklearn.preprocessing import MinMaxScaler
+import warnings
+warnings.filterwarnings('ignore')
+ 
+PLOT_STYLE = {
+    "figure.facecolor": "#0F1923",
+    "axes.facecolor": "#0F1923",
+    "axes.edgecolor": "#3A4A5C",
+    "axes.labelcolor": "#C8D8E8",
+    "xtick.color": "#C8D8E8",
+    "ytick.color": "#C8D8E8",
+    "text.color": "#C8D8E8",
+    "grid.color": "#1E2D3D",
+    "grid.linestyle": "--",
+    "grid.alpha": 0.5,
+    "font.family": "DejaVu Sans",
+}
+ACCENT  = "#00C9A7"
+ACCENT2 = "#FF6B6B"
+ACCENT3 = "#FFD93D"
+ACCENT4 = "#A78BFA"
+ACCENT5 = "#60A5FA"
+plt.rcParams.update(PLOT_STYLE)
+ 
+# ── PROLIFERATION INDEX — Model A (internal countries) ────────────────────────
+# These are the countries that appear in both proliferation AND deterrence results
+prolif_data = {
+    "United States":  0.961868,
+    "China":          0.961868,
+    "Russia":         0.961868,
+    "Israel":         0.961868,
+    "United Kingdom": 0.961868,
+    "France":         0.961868,
+    "Germany":        0.961868,
+    "South Korea":    0.961868,
+    "Japan":          0.961868,
+    "Australia":      0.961868,
+    "Canada":         0.961868,
+    "Netherlands":    0.961868,
+    "Saudi Arabia":   0.961868,
+    "UAE":            0.961868,
+    "Ukraine":        0.961868,
+    "Turkey":         0.068668,
+    "India":          0.068668,
+    "Poland":         0.068668,
+    "Romania":        0.068668,
+    "Czech Republic": 0.068668,
+    "Hungary":        0.068668,
+    "Iran":           0.961868,
+    "Qatar":          0.961868,
+    "Kuwait":         0.068668,
+    "Jordan":         0.068668,
+    "Brazil":         0.068668,
+    "Mexico":         0.068668,
+    "Argentina":      0.068668,
+    "Colombia":       0.068668,
+    "Chile":          0.068668,
+    "Peru":           0.068668,
+    "Nigeria":        0.068668,
+    "Ethiopia":       0.068668,
+    "Egypt":          0.068668,
+    "Vietnam":        0.068668,
+    "Thailand":       0.068668,
+    "Malaysia":       0.068668,
+    "Pakistan":       0.068668,
+    "Italy":          0.068668,
+    "Spain":          0.068668,
+}
+ 
+# ── DETERRENCE — CEE and DSI (internal countries from your output) ─────────────
+deterrence_data = {
+    "Ukraine":        {"CEE": 0.9562, "DSI": 0.0438},
+    "Turkey":         {"CEE": 0.5031, "DSI": 0.4969},
+    "Israel":         {"CEE": 0.4957, "DSI": 0.5043},
+    "Russia":         {"CEE": 0.4709, "DSI": 0.5291},
+    "Iran":           {"CEE": 0.4560, "DSI": 0.5440},
+    "UAE":            {"CEE": 0.1232, "DSI": 0.8768},
+    "Saudi Arabia":   {"CEE": 0.0918, "DSI": 0.9082},
+    "South Korea":    {"CEE": 0.0767, "DSI": 0.9233},
+    "Qatar":          {"CEE": 0.0590, "DSI": 0.9410},
+    "China":          {"CEE": 0.0590, "DSI": 0.9410},
+    "Canada":         {"CEE": 0.0524, "DSI": 0.9476},
+    "France":         {"CEE": 0.0495, "DSI": 0.9505},
+    "United Kingdom": {"CEE": 0.0490, "DSI": 0.9510},
+    "United States":  {"CEE": 0.0477, "DSI": 0.9523},
+    "Germany":        {"CEE": 0.0462, "DSI": 0.9538},
+    "Brazil":         {"CEE": 0.0435, "DSI": 0.9565},
+    "Hungary":        {"CEE": 0.0435, "DSI": 0.9565},
+    "Czech Republic": {"CEE": 0.0435, "DSI": 0.9565},
+    "Chile":          {"CEE": 0.0435, "DSI": 0.9565},
+    "Colombia":       {"CEE": 0.0435, "DSI": 0.9565},
+    "Argentina":      {"CEE": 0.0435, "DSI": 0.9565},
+    "Egypt":          {"CEE": 0.0435, "DSI": 0.9565},
+    "India":          {"CEE": 0.0435, "DSI": 0.9565},
+    "Ethiopia":       {"CEE": 0.0435, "DSI": 0.9565},
+    "Romania":        {"CEE": 0.0435, "DSI": 0.9565},
+    "Pakistan":       {"CEE": 0.0435, "DSI": 0.9565},
+    "Mexico":         {"CEE": 0.0435, "DSI": 0.9565},
+    "Nigeria":        {"CEE": 0.0435, "DSI": 0.9565},
+    "Malaysia":       {"CEE": 0.0435, "DSI": 0.9565},
+    "Kuwait":         {"CEE": 0.0435, "DSI": 0.9565},
+    "Jordan":         {"CEE": 0.0435, "DSI": 0.9565},
+    "Italy":          {"CEE": 0.0435, "DSI": 0.9565},
+    "Spain":          {"CEE": 0.0435, "DSI": 0.9565},
+    "Thailand":       {"CEE": 0.0435, "DSI": 0.9565},
+    "Peru":           {"CEE": 0.0435, "DSI": 0.9565},
+    "Poland":         {"CEE": 0.0435, "DSI": 0.9565},
+    "Vietnam":        {"CEE": 0.0435, "DSI": 0.9565},
+    "Japan":          {"CEE": 0.0401, "DSI": 0.9599},
+    "Netherlands":    {"CEE": 0.0359, "DSI": 0.9641},
+    "Australia":      {"CEE": 0.0198, "DSI": 0.9802},
+}
+ 
+# ── ACCOUNTABILITY INDEX (from your output — 4 countries only) ─────────────────
+accountability_data = {
+    "United States": 4.17,
+    "China":         3.20,
+    "Russia":        1.40,
+    "Israel":        3.38,
+}
+ 
+# ── BUILD COMBINED DATAFRAME ───────────────────────────────────────────────────
+rows = []
+for country, cee_dsi in deterrence_data.items():
+    if country in prolif_data:
+        row = {
+            "Country":       country,
+            "Proliferation": prolif_data[country],
+            "CEE":           cee_dsi["CEE"],
+            "DSI":           cee_dsi["DSI"],
+            "Accountability_Index": accountability_data.get(country, None),
+        }
+        rows.append(row)
+ 
+df = pd.DataFrame(rows)
+ 
+# ── COUNTRIES WITH FULL DATA (all 3 components) ────────────────────────────────
+df_full = df.dropna(subset=["Accountability_Index"]).copy()
+df_partial = df[df["Accountability_Index"].isna()].copy()
+ 
+print(f"\nCountries with all 3 components (for full DPAF score): {len(df_full)}")
+print(f"Countries with proliferation + deterrence only:         {len(df_partial)}")
+ 
+# ── NORMALIZE TO 0–1 ───────────────────────────────────────────────────────────
+scaler = MinMaxScaler(feature_range=(0, 1))
+ 
+# For full dataset (all 40 countries) normalize proliferation and CEE
+df["Proliferation_Norm"] = scaler.fit_transform(df[["Proliferation"]])
+df["CEE_Norm"]           = scaler.fit_transform(df[["CEE"]])
+ 
+# ── FULL DPAF SCORE (4 countries with accountability) ─────────────────────────
+df_full = df.dropna(subset=["Accountability_Index"]).copy()
+acc_scaler = MinMaxScaler(feature_range=(0, 1))
+df_full["Accountability_Norm"] = acc_scaler.fit_transform(df_full[["Accountability_Index"]])
+df_full["Accountability_Deficiency"] = 1 - df_full["Accountability_Norm"]
+ 
+df_full["DPAF_Risk_Score"] = (
+    df_full["Proliferation_Norm"] +
+    df_full["CEE_Norm"] +
+    df_full["Accountability_Deficiency"]
+) / 3
+ 
+def classify_risk(score):
+    if score >= 0.75:
+        return "Severe Escalation Risk"
+    elif score >= 0.55:
+        return "High Operational Risk"
+    elif score >= 0.35:
+        return "Moderate Strategic Risk"
+    else:
+        return "Low Strategic Risk"
+ 
+df_full["Risk_Profile"] = df_full["DPAF_Risk_Score"].apply(classify_risk)
+df_full = df_full.sort_values("DPAF_Risk_Score", ascending=False).reset_index(drop=True)
+ 
+# ── PARTIAL DPAF SCORE (all 40 countries, proliferation + deterrence only) ─────
+df["DPAF_Risk_Score_2D"] = (
+    df["Proliferation_Norm"] + df["CEE_Norm"]
+) / 2
+df["Risk_Profile_2D"] = df["DPAF_Risk_Score_2D"].apply(classify_risk)
+df_sorted = df.sort_values("DPAF_Risk_Score_2D", ascending=False).reset_index(drop=True)
+ 
+# ── PRINT TABLES ──────────────────────────────────────────────────────────────
+print("\n" + "="*80)
+print("  TABLE A: FULL DPAF RISK SCORE (4 Countries — All 3 Components)")
+print("="*80)
+print(f"  {'Country':<18} {'Prolif':>8} {'CEE':>8} {'Account':>9} {'DPAF Score':>12} {'Risk Profile'}")
+print("  " + "-"*80)
+for _, row in df_full.iterrows():
+    print(f"  {row['Country']:<18} {row['Proliferation_Norm']:>8.4f} {row['CEE_Norm']:>8.4f} "
+          f"{row['Accountability_Norm']:>9.4f} {row['DPAF_Risk_Score']:>12.4f}  {row['Risk_Profile']}")
+ 
+print("\n" + "="*80)
+print("  TABLE B: DPAF RISK SCORE (40 Countries — Proliferation + Deterrence)")
+print("="*80)
+print(f"  {'Country':<22} {'Proliferation':>14} {'CEE':>8} {'DSI':>8} {'DPAF Score':>12} {'Risk Profile'}")
+print("  " + "-"*80)
+for _, row in df_sorted.iterrows():
+    print(f"  {row['Country']:<22} {row['Proliferation_Norm']:>14.4f} {row['CEE']:>8.4f} "
+          f"{row['DSI']:>8.4f} {row['DPAF_Risk_Score_2D']:>12.4f}  {row['Risk_Profile_2D']}")
+ 
+df_full.to_csv("DPAF_Risk_Score_Full_4Countries.csv", index=False)
+df_sorted.to_csv("DPAF_Risk_Score_All40Countries.csv", index=False)
+print("\n  Saved → DPAF_Risk_Score_Full_4Countries.csv")
+print("  Saved → DPAF_Risk_Score_All40Countries.csv")
+ 
+# ══════════════════════════════════════════════════════════════════════════════
+# PLOT 1 — FULL DPAF RISK SCORE BAR CHART (4 countries)
+# ══════════════════════════════════════════════════════════════════════════════
+risk_colors = {
+    "Severe Escalation Risk":  ACCENT2,
+    "High Operational Risk":   ACCENT3,
+    "Moderate Strategic Risk": ACCENT,
+    "Low Strategic Risk":      ACCENT5,
+}
+ 
+fig, ax = plt.subplots(figsize=(10, 5))
+colors = [risk_colors[r] for r in df_full["Risk_Profile"]]
+bars = ax.bar(df_full["Country"], df_full["DPAF_Risk_Score"],
+              color=colors, edgecolor="#0F1923", width=0.5, zorder=3)
+for bar, val in zip(bars, df_full["DPAF_Risk_Score"]):
+    ax.text(bar.get_x() + bar.get_width()/2,
+            bar.get_height() + 0.015,
+            f"{val:.4f}", ha="center", va="bottom",
+            fontsize=10, color="#C8D8E8", fontweight="bold")
+ 
+ax.set_ylabel("DPAF Risk Score (0–1)", fontsize=11)
+ax.set_title("DPAF Integrated Risk Score — Full Framework\n(Proliferation + Deterrence + Accountability)",
+             fontsize=12, fontweight="bold", pad=14)
+ax.set_ylim([0, 1.1])
+ax.grid(True, axis="y", zorder=0)
+ 
+patches = [mpatches.Patch(color=v, label=k) for k, v in risk_colors.items()]
+ax.legend(handles=patches, fontsize=9,
+          facecolor="#1A2535", edgecolor="#3A4A5C", loc="upper right")
+ 
+for i, (_, row) in enumerate(df_full.iterrows()):
+    ax.text(i, 0.02, row["Risk_Profile"],
+            ha="center", va="bottom", fontsize=7.5,
+            color="#0F1923", fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.2",
+                      facecolor=risk_colors[row["Risk_Profile"]],
+                      alpha=0.85))
+ 
+plt.tight_layout()
+plt.savefig("dpaf_plot1_risk_score_4countries.png", dpi=150, bbox_inches="tight")
+plt.close()
+print("  Saved → dpaf_plot1_risk_score_4countries.png")
+ 
+# ══════════════════════════════════════════════════════════════════════════════
+# PLOT 2 — STACKED COMPONENT BAR (4 countries showing contribution of each pillar)
+# ══════════════════════════════════════════════════════════════════════════════
+fig, ax = plt.subplots(figsize=(10, 6))
+countries_4 = df_full["Country"].tolist()
+x = np.arange(len(countries_4))
+w = 0.5
+ 
+p_vals   = df_full["Proliferation_Norm"].values / 3
+cee_vals = df_full["CEE_Norm"].values / 3
+acc_vals = df_full["Accountability_Deficiency"].values / 3
+ 
+b1 = ax.bar(x, p_vals,   w, label="Proliferation component",    color=ACCENT5, edgecolor="#0F1923", zorder=3)
+b2 = ax.bar(x, cee_vals, w, label="Deterrence / CEE component", color=ACCENT2,
+            bottom=p_vals, edgecolor="#0F1923", zorder=3)
+b3 = ax.bar(x, acc_vals, w, label="Accountability deficiency",  color=ACCENT3,
+            bottom=p_vals + cee_vals, edgecolor="#0F1923", zorder=3)
+ 
+for i, (p, c, a) in enumerate(zip(p_vals, cee_vals, acc_vals)):
+    total = p + c + a
+    ax.text(x[i], total + 0.015, f"Total: {total:.3f}",
+            ha="center", fontsize=9, color="#C8D8E8", fontweight="bold")
+    if p > 0.03:
+        ax.text(x[i], p/2, f"{p:.3f}", ha="center", fontsize=8,
+                color="#0F1923", fontweight="bold")
+    if c > 0.03:
+        ax.text(x[i], p + c/2, f"{c:.3f}", ha="center", fontsize=8,
+                color="#0F1923", fontweight="bold")
+    if a > 0.03:
+        ax.text(x[i], p + c + a/2, f"{a:.3f}", ha="center", fontsize=8,
+                color="#0F1923", fontweight="bold")
+ 
+ax.set_xticks(x)
+ax.set_xticklabels(countries_4, fontsize=11)
+ax.set_ylabel("DPAF Risk Score (component contributions)", fontsize=10)
+ax.set_title("DPAF Risk Score — Component Breakdown\n(Each bar shows contribution of Proliferation, Deterrence, and Accountability)",
+             fontsize=12, fontweight="bold", pad=14)
+ax.set_ylim([0, 1.1])
+ax.legend(fontsize=9, facecolor="#1A2535", edgecolor="#3A4A5C")
+ax.grid(True, axis="y", zorder=0)
+plt.tight_layout()
+plt.savefig("dpaf_plot2_component_breakdown.png", dpi=150, bbox_inches="tight")
+plt.close()
+print("  Saved → dpaf_plot2_component_breakdown.png")
+ 
+# ══════════════════════════════════════════════════════════════════════════════
+# PLOT 3 — ALL 40 COUNTRIES DPAF SCORE (proliferation + deterrence)
+# ══════════════════════════════════════════════════════════════════════════════
+fig, ax = plt.subplots(figsize=(12, 10))
+colors_40 = [risk_colors[r] for r in df_sorted["Risk_Profile_2D"]]
+bars = ax.barh(df_sorted["Country"], df_sorted["DPAF_Risk_Score_2D"],
+               color=colors_40, edgecolor="#0F1923", height=0.65, zorder=3)
+for bar, val in zip(bars, df_sorted["DPAF_Risk_Score_2D"]):
+    ax.text(bar.get_width() + 0.008,
+            bar.get_y() + bar.get_height()/2,
+            f"{val:.3f}", va="center", fontsize=7.5, color="#C8D8E8")
+ 
+ax.axvline(0.75, color=ACCENT2,  lw=1.2, ls="--", alpha=0.6, label="Severe threshold (0.75)")
+ax.axvline(0.55, color=ACCENT3,  lw=1.2, ls=":",  alpha=0.6, label="High threshold (0.55)")
+ax.axvline(0.35, color=ACCENT5,  lw=1.2, ls="-.", alpha=0.6, label="Moderate threshold (0.35)")
+ 
+ax.set_xlabel("DPAF Risk Score — Proliferation + Deterrence (0–1)", fontsize=11)
+ax.set_title("DPAF Strategic Risk Score — All 40 Countries\n(Proliferation Index + Conflict Escalation Estimate)",
+             fontsize=12, fontweight="bold", pad=14)
+ax.set_xlim([0, 0.85])
+ax.invert_yaxis()
+ 
+patches = [mpatches.Patch(color=v, label=k) for k, v in risk_colors.items()]
+ax.legend(handles=patches + [
+    mpatches.Patch(color="none", label="")
+], fontsize=8, facecolor="#1A2535", edgecolor="#3A4A5C")
+ax.grid(True, axis="x", zorder=0)
+plt.tight_layout()
+plt.savefig("dpaf_plot3_all40_risk.png", dpi=150, bbox_inches="tight")
+plt.close()
+print("  Saved → dpaf_plot3_all40_risk.png")
+ 
+# ══════════════════════════════════════════════════════════════════════════════
+# PLOT 4 — RISK RESPONSIBILITY MATRIX (scatter: DPAF score vs Accountability)
+# ══════════════════════════════════════════════════════════════════════════════
+fig, ax = plt.subplots(figsize=(9, 7))
+ 
+scatter = ax.scatter(
+    df_full["DPAF_Risk_Score"],
+    df_full["Accountability_Index"],
+    c=df_full["CEE"],
+    cmap="RdYlGn_r",
+    s=200, edgecolors="white", linewidths=1.2, zorder=4
+)
+ 
+for _, row in df_full.iterrows():
+    ax.annotate(row["Country"],
+                (row["DPAF_Risk_Score"], row["Accountability_Index"]),
+                textcoords="offset points", xytext=(10, 5),
+                fontsize=10, color="#C8D8E8", fontweight="bold")
+ 
+cbar = plt.colorbar(scatter, ax=ax)
+cbar.set_label("Conflict Escalation Estimate (CEE)", fontsize=9, color="#C8D8E8")
+cbar.ax.yaxis.set_tick_params(color="#C8D8E8")
+ 
+ax.axvline(0.5, color="#3A4A5C", lw=1.2, ls="--", alpha=0.6)
+ax.axhline(3.0, color="#3A4A5C", lw=1.2, ls="--", alpha=0.6)
+ 
+quad = dict(fontsize=8.5, ha="center", va="center",
+            transform=ax.transAxes, alpha=0.5, fontweight="bold")
+ax.text(0.75, 0.85, "HIGH RISK\nWEAK GOVERNANCE",  color=ACCENT2, **quad)
+ax.text(0.25, 0.85, "LOW RISK\nSTRONG GOVERNANCE",  color=ACCENT,  **quad)
+ax.text(0.75, 0.15, "HIGH RISK\nMODERATE GOVERNANCE", color=ACCENT3, **quad)
+ax.text(0.25, 0.15, "LOW RISK\nWEAK GOVERNANCE",    color=ACCENT5, **quad)
+ 
+ax.set_xlabel("DPAF Risk Score (higher = more risk)", fontsize=11)
+ax.set_ylabel("Accountability Index (1–5, higher = stronger governance)", fontsize=11)
+ax.set_title("DPAF Risk–Responsibility Matrix\n(Strategic Risk vs Governance Accountability)",
+             fontsize=12, fontweight="bold", pad=14)
+ax.set_xlim([0, 1.05])
+ax.set_ylim([0.5, 5.5])
+ax.grid(True, zorder=0)
+plt.tight_layout()
+plt.savefig("dpaf_plot4_risk_responsibility_matrix.png", dpi=150, bbox_inches="tight")
+plt.close()
+print("  Saved → dpaf_plot4_risk_responsibility_matrix.png")
+ 
+print("\n" + "="*60)
+print("  ALL OUTPUTS SAVED")
+print("="*60)
+print("  CSVs:")
+print("    → DPAF_Risk_Score_Full_4Countries.csv")
+print("    → DPAF_Risk_Score_All40Countries.csv")
+print("  Plots:")
+print("    → dpaf_plot1_risk_score_4countries.png")
+print("    → dpaf_plot2_component_breakdown.png")
+print("    → dpaf_plot3_all40_risk.png")
+print("    → dpaf_plot4_risk_responsibility_matrix.png")
+ 
+
