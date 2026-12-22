@@ -1,0 +1,428 @@
+import os
+os.chdir('/content')
+ 
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.decomposition import LatentDirichletAllocation
+from sklearn.preprocessing import MinMaxScaler
+from sklearn.metrics.pairwise import cosine_similarity
+from sentence_transformers import SentenceTransformer
+import warnings
+warnings.filterwarnings('ignore')
+ 
+PLOT_STYLE = {
+    "figure.facecolor": "#0F1923",
+    "axes.facecolor": "#0F1923",
+    "axes.edgecolor": "#3A4A5C",
+    "axes.labelcolor": "#C8D8E8",
+    "xtick.color": "#C8D8E8",
+    "ytick.color": "#C8D8E8",
+    "text.color": "#C8D8E8",
+    "grid.color": "#1E2D3D",
+    "grid.linestyle": "--",
+    "grid.alpha": 0.5,
+    "font.family": "DejaVu Sans",
+}
+ACCENT  = "#00C9A7"
+ACCENT2 = "#FF6B6B"
+ACCENT3 = "#FFD93D"
+ACCENT4 = "#A78BFA"
+ACCENT5 = "#60A5FA"
+ 
+plt.rcParams.update(PLOT_STYLE)
+ 
+usa_text = """
+Autonomous and semi-autonomous weapon systems will be designed to allow commanders
+and operators to exercise appropriate levels of human judgment over the use of force.
+Systems will go through rigorous hardware and software verification and validation,
+realistic developmental and operational testing and evaluation.
+Systems must function as anticipated against adaptive adversaries.
+Systems will terminate engagements or obtain additional operator input before continuing.
+Human-machine interfaces and controls must be transparent, auditable, and explainable.
+Operators must receive transparent feedback on system status and activation procedures.
+Persons authorizing the use of autonomous systems must operate in accordance with
+the law of war, treaties, and rules of engagement.
+Autonomous weapon systems require approval from senior defense authorities before
+development and fielding.
+The DoD AI Ethical Principles include Responsible, Traceable, Reliable, and Governable AI.
+DoD personnel remain responsible for development, deployment, and operational use of AI capabilities.
+AI systems must possess transparent and auditable methodologies, data sources, and design documentation.
+AI systems must detect unintended consequences and deactivate when necessary.
+The USD(P), USD(A&S), and USD(R&E) oversee policy, testing, safety certification, and governance requirements.
+Developmental testing assesses risks of failures and unintended engagements.
+"""
+ 
+china_text = """
+China has established major national AI research and development projects
+and implementation plans for AI governance.
+AI development may create issues involving employment, privacy,
+law, social ethics, and international relations.
+China emphasizes safe, reliable, and manageable AI development.
+The government seeks to enhance AI civil-military integration and intelligent social governance.
+China promotes intelligent courts, intelligent transportation, and public security systems.
+The strategy calls for legal and ethical norms related to AI development.
+Research is conducted on legal liability, privacy protection, accountability systems, and AI ethics.
+China seeks to establish traceability and accountability systems for AI governance.
+The framework promotes human-machine coordination and ethical standards.
+China aims to improve safety regulation, risk assessment, and emergency response mechanisms for AI systems.
+The policy emphasizes interoperability, traceability, privacy protection, and safety standards.
+AI monitoring systems and accountability mechanisms are encouraged.
+The strategy promotes punishment for data abuse, privacy violations, and unethical behavior.
+"""
+ 
+russia_text = """
+Russia's updated AI strategy establishes AI development
+as a core component of the national data economy program.
+Federal agencies align AI plans with national objectives.
+The strategy includes principles of human rights, national security, and public-private cooperation.
+The framework strengthens regulatory and governance systems.
+Performance metrics monitor AI computing capacity, research output, enterprise adoption, and public trust.
+Russia identifies cybersecurity risks, regulatory barriers, and technological dependence as key challenges.
+The strategy supports centralized AI governance and implementation planning.
+A centralized AI headquarters coordinates national AI development and implementation metrics.
+Russia promotes regulatory experimentation and governance frameworks for generative AI.
+The strategy includes workforce development, cybersecurity investment, and AI infrastructure expansion.
+The framework promotes centralized repositories, research collaboration, and AI coordination across sectors.
+"""
+ 
+israel_text = """
+Israel introduced its first AI regulation and ethics policy in 2023.
+The policy seeks to ensure responsible AI use, protecting against bias, privacy risks, and unfair outcomes.
+The framework identifies major AI challenges including human oversight, explainability, accountability,
+privacy, safety, and disclosure of AI interactions.
+Israel promotes sectoral regulation and consistency with international AI governance approaches.
+The policy adopts a risk-based approach to AI regulation and accountability.
+The framework promotes cooperation between public and private sectors.
+Responsible innovation is emphasized throughout the lifecycle of AI deployment and usage.
+The policy encourages ethically aligned AI design and deployment.
+The framework supports transparency, accountability, and safety in AI systems.
+"""
+ 
+documents = pd.DataFrame({
+    "Country": ["USA", "China", "Russia", "Israel"],
+    "Text": [usa_text, china_text, russia_text, israel_text]
+})
+ 
+DIMENSIONS = {
+    "Human_Control": [
+        "meaningful human oversight and control over autonomous weapons targeting decisions",
+        "operator judgment and human supervision in lethal autonomous systems",
+        "human-machine coordination with commander responsibility for use of force"
+    ],
+    "Legal_Review":  [
+        "legal compliance with international humanitarian law and rules of engagement",
+        "regulatory governance framework for AI liability and legal accountability",
+        "treaty obligations and legal review mechanisms for autonomous weapon systems"
+    ],
+    "Traceability":  [
+        "audit trail transparency explainability and documentation of automated decisions",
+        "traceable and accountable AI systems with monitoring and disclosure mechanisms",
+        "explainable AI with transparent data sources and design documentation"
+    ],
+    "Command_Clarity": [
+        "clear chain of command and responsibility allocation for autonomous military systems",
+        "command authority approval and governable AI with defined accountability structures",
+        "senior authority oversight with defined responsibility for autonomous weapon deployment"
+    ]
+}
+ 
+print("\n" + "="*62)
+print("  DPAF ACCOUNTABILITY MODEL — UPGRADED NLP PIPELINE")
+print("="*62)
+ 
+print("\n[1/6] Loading Sentence-BERT model...")
+sbert = SentenceTransformer('all-MiniLM-L6-v2')
+print("  Model loaded: all-MiniLM-L6-v2")
+ 
+print("\n[2/6] Computing Sentence-BERT accountability scores...")
+doc_embeddings = {}
+for _, row in documents.iterrows():
+    sentences = [s.strip() for s in row["Text"].split('\n') if len(s.strip()) > 20]
+    embeddings = sbert.encode(sentences)
+    doc_embeddings[row["Country"]] = {
+        "sentences": sentences,
+        "embeddings": embeddings
+    }
+ 
+sbert_results = []
+for country, data in doc_embeddings.items():
+    country_scores = {}
+    doc_emb = data["embeddings"]
+    for dim, anchor_texts in DIMENSIONS.items():
+        anchor_embs = sbert.encode(anchor_texts)
+        sim_scores = cosine_similarity(doc_emb, anchor_embs)
+        top_sims = np.max(sim_scores, axis=1)
+        country_scores[dim] = float(np.mean(np.sort(top_sims)[-5:]))
+    sbert_results.append({"Country": country, **country_scores})
+ 
+sbert_df = pd.DataFrame(sbert_results)
+dim_cols = list(DIMENSIONS.keys())
+ 
+scaler = MinMaxScaler(feature_range=(1, 5))
+sbert_df[dim_cols] = scaler.fit_transform(sbert_df[dim_cols])
+sbert_df[dim_cols] = sbert_df[dim_cols].round(2)
+sbert_df["SBERT_Accountability_Index"] = sbert_df[dim_cols].mean(axis=1).round(2)
+ 
+print("\n  SENTENCE-BERT ACCOUNTABILITY SCORES:")
+print(sbert_df[["Country"] + dim_cols + ["SBERT_Accountability_Index"]].to_string(index=False))
+ 
+print("\n[3/6] Running TF-IDF baseline (for comparison)...")
+vectorizer = TfidfVectorizer(stop_words='english', lowercase=True, ngram_range=(1,2))
+tfidf_matrix = vectorizer.fit_transform(documents["Text"])
+feature_names = vectorizer.get_feature_names_out()
+tfidf_df_raw = pd.DataFrame(tfidf_matrix.toarray(), columns=feature_names, index=documents["Country"])
+ 
+tfidf_keywords = {
+    "Human_Control":   ["human", "oversight", "operator", "judgment", "control", "responsible", "coordination"],
+    "Legal_Review":    ["law", "legal", "regulation", "regulatory", "governance", "liability", "treaties", "compliance"],
+    "Traceability":    ["traceability", "traceable", "transparent", "auditable", "documentation", "explainability", "disclosure", "monitoring"],
+    "Command_Clarity": ["responsibility", "approval", "authorities", "command", "coordination", "governable", "oversight"]
+}
+ 
+tfidf_results = []
+for country in tfidf_df_raw.index:
+    row = {"Country": country}
+    for dim, keywords in tfidf_keywords.items():
+        vals = [tfidf_df_raw.loc[country, w] for w in keywords if w in tfidf_df_raw.columns]
+        row[dim] = np.mean(vals) if vals else 0
+    tfidf_results.append(row)
+ 
+tfidf_scores_df = pd.DataFrame(tfidf_results)
+tfidf_scores_df[dim_cols] = scaler.fit_transform(tfidf_scores_df[dim_cols])
+tfidf_scores_df[dim_cols] = tfidf_scores_df[dim_cols].round(2)
+tfidf_scores_df["TFIDF_Accountability_Index"] = tfidf_scores_df[dim_cols].mean(axis=1).round(2)
+ 
+print("\n  TF-IDF BASELINE SCORES (for robustness comparison):")
+print(tfidf_scores_df[["Country"] + dim_cols + ["TFIDF_Accountability_Index"]].to_string(index=False))
+ 
+print("\n[4/6] Running LDA Topic Modeling (4 topics → 4 dimensions)...")
+lda = LatentDirichletAllocation(n_components=4, random_state=42, max_iter=100)
+tfidf_lda = TfidfVectorizer(stop_words='english', lowercase=True, max_features=200)
+tfidf_lda_matrix = tfidf_lda.fit_transform(documents["Text"])
+lda.fit(tfidf_lda_matrix)
+lda_feature_names = tfidf_lda.get_feature_names_out()
+ 
+print("\n  LDA TOPICS DISCOVERED (top 8 words each):")
+topic_labels = []
+for i, topic in enumerate(lda.components_):
+    top_words = [lda_feature_names[j] for j in topic.argsort()[-8:][::-1]]
+    print(f"  Topic {i+1}: {', '.join(top_words)}")
+    topic_labels.append(f"Topic {i+1}")
+ 
+lda_doc_topics = lda.transform(tfidf_lda_matrix)
+lda_topic_df = pd.DataFrame(lda_doc_topics, columns=topic_labels, index=documents["Country"])
+lda_topic_df = lda_topic_df.round(4)
+ 
+print("\n  DOCUMENT-TOPIC DISTRIBUTION:")
+print(lda_topic_df.to_string())
+ 
+print("\n[5/6] Building combined accountability index (SBERT + TF-IDF ensemble)...")
+combined = sbert_df[["Country"] + dim_cols].copy()
+combined = combined.rename(columns={d: f"SBERT_{d}" for d in dim_cols})
+ 
+for d in dim_cols:
+    combined[f"TFIDF_{d}"] = tfidf_scores_df[d].values
+ 
+for d in dim_cols:
+    combined[d] = ((combined[f"SBERT_{d}"] + combined[f"TFIDF_{d}"]) / 2).round(2)
+ 
+combined["Accountability_Index"] = combined[dim_cols].mean(axis=1).round(2)
+ 
+print("\n  FINAL COMBINED ACCOUNTABILITY INDEX (ensemble SBERT + TF-IDF):")
+print(combined[["Country"] + dim_cols + ["Accountability_Index"]].to_string(index=False))
+ 
+combined[["Country"] + dim_cols + ["Accountability_Index"]].to_csv("accountability_results_combined.csv", index=False)
+sbert_df.to_csv("accountability_results_sbert.csv", index=False)
+tfidf_scores_df.to_csv("accountability_results_tfidf.csv", index=False)
+lda_topic_df.to_csv("accountability_lda_topics.csv")
+print("\n  Saved → accountability_results_combined.csv")
+print("  Saved → accountability_results_sbert.csv")
+print("  Saved → accountability_results_tfidf.csv")
+print("  Saved → accountability_lda_topics.csv")
+ 
+print("\n[6/6] Generating plots...")
+ 
+def plot_radar(df, index_col, title, fname):
+    countries = df["Country"].tolist()
+    cats = dim_cols
+    N = len(cats)
+    angles = [n / float(N) * 2 * np.pi for n in range(N)]
+    angles += angles[:1]
+    colors = [ACCENT, ACCENT2, ACCENT3, ACCENT4]
+    fig, ax = plt.subplots(figsize=(7, 7), subplot_kw=dict(polar=True))
+    ax.set_facecolor("#0F1923")
+    fig.patch.set_facecolor("#0F1923")
+    ax.set_theta_offset(np.pi / 2)
+    ax.set_theta_direction(-1)
+    ax.set_xticks(angles[:-1])
+    ax.set_xticklabels([c.replace("_", "\n") for c in cats], size=9, color="#C8D8E8")
+    ax.set_ylim(0, 5.5)
+    ax.set_yticks([1, 2, 3, 4, 5])
+    ax.set_yticklabels(["1", "2", "3", "4", "5"], size=7, color="#6A7A8A")
+    ax.grid(color="#1E2D3D", linestyle="--", alpha=0.6)
+    ax.spines['polar'].set_color("#3A4A5C")
+    for i, country in enumerate(countries):
+        vals = df[df["Country"] == country][cats].values.flatten().tolist()
+        vals += vals[:1]
+        ax.plot(angles, vals, color=colors[i], lw=2, label=country)
+        ax.fill(angles, vals, color=colors[i], alpha=0.08)
+    ax.legend(loc='upper right', bbox_to_anchor=(1.35, 1.15),
+              facecolor="#1A2535", edgecolor="#3A4A5C", fontsize=9)
+    ax.set_title(title, size=12, fontweight="bold", pad=20, color="#C8D8E8")
+    plt.tight_layout()
+    plt.savefig(fname, dpi=150, bbox_inches="tight", facecolor="#0F1923")
+    plt.close()
+    print(f"  Saved → {fname}")
+ 
+plot_radar(combined, "Accountability_Index",
+           "Accountability Radar — Combined Index (SBERT + TF-IDF)",
+           "acc_plot1_radar_combined.png")
+plot_radar(sbert_df, "SBERT_Accountability_Index",
+           "Accountability Radar — Sentence-BERT Scores",
+           "acc_plot1b_radar_sbert.png")
+ 
+def plot_bar_comparison(combined, sbert_df, tfidf_scores_df):
+    countries = combined["Country"].tolist()
+    x = np.arange(len(countries))
+    w = 0.25
+    fig, ax = plt.subplots(figsize=(9, 5))
+    b1 = ax.bar(x - w, combined["Accountability_Index"],       w, label="Combined (ensemble)", color=ACCENT,  edgecolor="#0F1923", zorder=3)
+    b2 = ax.bar(x,     sbert_df["SBERT_Accountability_Index"], w, label="Sentence-BERT",        color=ACCENT3, edgecolor="#0F1923", zorder=3)
+    b3 = ax.bar(x + w, tfidf_scores_df["TFIDF_Accountability_Index"], w, label="TF-IDF baseline", color=ACCENT4, edgecolor="#0F1923", zorder=3)
+    for bars in [b1, b2, b3]:
+        for bar in bars:
+            ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.04,
+                    f"{bar.get_height():.2f}", ha="center", va="bottom", fontsize=8, color="#C8D8E8")
+    ax.set_xticks(x)
+    ax.set_xticklabels(countries, fontsize=11)
+    ax.set_ylim([0, 6])
+    ax.set_ylabel("Accountability Index (1–5 scale)", fontsize=10)
+    ax.set_title("Accountability Index Comparison — SBERT vs TF-IDF vs Ensemble\n(Robustness check across NLP methods)",
+                 fontsize=11, fontweight="bold", pad=14)
+    ax.legend(facecolor="#1A2535", edgecolor="#3A4A5C", fontsize=9)
+    ax.grid(True, axis="y", zorder=0)
+    plt.tight_layout()
+    plt.savefig("acc_plot2_method_comparison.png", dpi=150, bbox_inches="tight")
+    plt.close()
+    print("  Saved → acc_plot2_method_comparison.png")
+ 
+plot_bar_comparison(combined, sbert_df, tfidf_scores_df)
+ 
+def plot_dimension_heatmap(df, title, fname):
+    data = df.set_index("Country")[dim_cols]
+    fig, ax = plt.subplots(figsize=(9, 4))
+    im = ax.imshow(data.values, cmap="RdYlGn", aspect="auto", vmin=1, vmax=5)
+    ax.set_xticks(range(len(dim_cols)))
+    ax.set_xticklabels([d.replace("_", "\n") for d in dim_cols], fontsize=9, color="#C8D8E8")
+    ax.set_yticks(range(len(data.index)))
+    ax.set_yticklabels(data.index, fontsize=10, color="#C8D8E8")
+    for i in range(len(data.index)):
+        for j in range(len(dim_cols)):
+            val = data.values[i, j]
+            ax.text(j, i, f"{val:.2f}", ha="center", va="center",
+                    fontsize=10, fontweight="bold",
+                    color="white" if val < 2.5 else "#1A1A1A")
+    cbar = plt.colorbar(im, ax=ax, shrink=0.8)
+    cbar.set_label("Score (1–5)", fontsize=9, color="#C8D8E8")
+    cbar.ax.yaxis.set_tick_params(color="#C8D8E8")
+    ax.set_title(title, fontsize=12, fontweight="bold", pad=14, color="#C8D8E8")
+    plt.tight_layout()
+    plt.savefig(fname, dpi=150, bbox_inches="tight", facecolor="#0F1923")
+    plt.close()
+    print(f"  Saved → {fname}")
+ 
+plot_dimension_heatmap(combined, "Accountability Dimension Heatmap — Combined Index", "acc_plot3_heatmap.png")
+ 
+def plot_lda_topics(lda_topic_df):
+    fig, ax = plt.subplots(figsize=(9, 5))
+    countries = lda_topic_df.index.tolist()
+    topics = lda_topic_df.columns.tolist()
+    colors = [ACCENT, ACCENT2, ACCENT3, ACCENT4]
+    bottom = np.zeros(len(countries))
+    x = np.arange(len(countries))
+    for i, topic in enumerate(topics):
+        vals = lda_topic_df[topic].values
+        ax.bar(x, vals, bottom=bottom, label=topic, color=colors[i],
+               edgecolor="#0F1923", width=0.5, zorder=3)
+        for j, (v, b) in enumerate(zip(vals, bottom)):
+            if v > 0.08:
+                ax.text(x[j], b + v/2, f"{v:.2f}", ha="center", va="center",
+                        fontsize=8, color="#0F1923", fontweight="bold")
+        bottom += vals
+    ax.set_xticks(x)
+    ax.set_xticklabels(countries, fontsize=11)
+    ax.set_ylabel("Topic proportion", fontsize=10)
+    ax.set_ylim([0, 1.1])
+    ax.set_title("LDA Topic Distribution — Governance Semantic Clustering\n(Each bar = document topic mixture)",
+                 fontsize=11, fontweight="bold", pad=14)
+    ax.legend(facecolor="#1A2535", edgecolor="#3A4A5C", fontsize=9, loc="upper right")
+    ax.grid(True, axis="y", zorder=0)
+    plt.tight_layout()
+    plt.savefig("acc_plot4_lda_topics.png", dpi=150, bbox_inches="tight")
+    plt.close()
+    print("  Saved → acc_plot4_lda_topics.png")
+ 
+plot_lda_topics(lda_topic_df)
+ 
+def plot_sbert_similarity_matrix(doc_embeddings, countries):
+    all_doc_embs = []
+    for c in countries:
+        mean_emb = np.mean(doc_embeddings[c]["embeddings"], axis=0)
+        all_doc_embs.append(mean_emb)
+    sim_matrix = cosine_similarity(all_doc_embs)
+    fig, ax = plt.subplots(figsize=(6, 5))
+    im = ax.imshow(sim_matrix, cmap="Blues", vmin=0.5, vmax=1.0)
+    ax.set_xticks(range(len(countries)))
+    ax.set_yticks(range(len(countries)))
+    ax.set_xticklabels(countries, fontsize=10, color="#C8D8E8")
+    ax.set_yticklabels(countries, fontsize=10, color="#C8D8E8")
+    for i in range(len(countries)):
+        for j in range(len(countries)):
+            ax.text(j, i, f"{sim_matrix[i,j]:.3f}", ha="center", va="center",
+                    fontsize=9, color="#0F1923" if sim_matrix[i,j] > 0.75 else "#C8D8E8")
+    cbar = plt.colorbar(im, ax=ax, shrink=0.8)
+    cbar.set_label("Cosine similarity", fontsize=9, color="#C8D8E8")
+    cbar.ax.yaxis.set_tick_params(color="#C8D8E8")
+    ax.set_title("Governance Semantic Similarity Matrix\n(Sentence-BERT document embeddings)",
+                 fontsize=11, fontweight="bold", pad=14, color="#C8D8E8")
+    plt.tight_layout()
+    plt.savefig("acc_plot5_semantic_similarity.png", dpi=150, bbox_inches="tight", facecolor="#0F1923")
+    plt.close()
+    print("  Saved → acc_plot5_semantic_similarity.png")
+ 
+plot_sbert_similarity_matrix(doc_embeddings, documents["Country"].tolist())
+ 
+print("\n" + "="*62)
+print("  FINAL ACCOUNTABILITY SUMMARY")
+print("="*62)
+print(f"\n  {'Country':<12} {'Human_Ctrl':>12} {'Legal_Rev':>10} {'Tracer':>8} {'Cmd_Clr':>9} {'Index':>7}")
+print("  " + "-"*62)
+for _, row in combined.iterrows():
+    print(f"  {row['Country']:<12} {row['Human_Control']:>12.2f} {row['Legal_Review']:>10.2f} "
+          f"{row['Traceability']:>8.2f} {row['Command_Clarity']:>9.2f} {row['Accountability_Index']:>7.2f}")
+print("="*62)
+ 
+print("\n  INTERPRETATION GUIDE:")
+print("  Score 4.0–5.0 → Strong accountability governance")
+print("  Score 3.0–3.9 → Moderate accountability governance")
+print("  Score 2.0–2.9 → Partial accountability governance")
+print("  Score 1.0–1.9 → Weak accountability governance")
+ 
+print("\n  METHOD COMPARISON (robustness check):")
+print(f"  {'Country':<12} {'SBERT Index':>12} {'TF-IDF Index':>13} {'Difference':>12}")
+print("  " + "-"*52)
+for i, country in enumerate(documents["Country"].tolist()):
+    s = sbert_df[sbert_df["Country"]==country]["SBERT_Accountability_Index"].values[0]
+    t = tfidf_scores_df[tfidf_scores_df["Country"]==country]["TFIDF_Accountability_Index"].values[0]
+    print(f"  {country:<12} {s:>12.2f} {t:>13.2f} {abs(s-t):>12.2f}")
+ 
+verdict = "consistent" if all(
+    abs(sbert_df[sbert_df["Country"]==c]["SBERT_Accountability_Index"].values[0] -
+        tfidf_scores_df[tfidf_scores_df["Country"]==c]["TFIDF_Accountability_Index"].values[0]) < 1.0
+    for c in documents["Country"].tolist()
+) else "divergent"
+print(f"\n  ROBUSTNESS VERDICT: SBERT and TF-IDF rankings are {verdict.upper()}.")
+print("  All plots saved to /content/")
