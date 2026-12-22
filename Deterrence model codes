@@ -1,0 +1,467 @@
+import os
+os.chdir('/content')
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+import warnings
+warnings.filterwarnings('ignore')
+
+from xgboost import XGBRegressor, XGBClassifier
+from sklearn.model_selection import KFold
+from sklearn.linear_model import RidgeCV
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_squared_error, r2_score
+import shap
+
+EXCEL_FILE = "DPAF_Dataset_2010_2024_v2.xlsx"
+SHEET_INT = "Internal Training (Full)"
+SHEET_EXT = "External Testing (Full)"
+
+TREATMENT = "AWS_Adoption"
+OUTCOME = "Conflict_Count"
+CONFOUNDERS = ["Military_Exp_USD_bn", "GDP_USD_tn", "AI_Readiness", "Border_Disputes"]
+YEAR_COL = "Year"
+COUNTRY_COL = "Country"
+TRAIN_CUTOFF = 2020
+
+PLOT_STYLE = {
+    "figure.facecolor": "#0F1923",
+    "axes.facecolor": "#0F1923",
+    "axes.edgecolor": "#3A4A5C",
+    "axes.labelcolor": "#C8D8E8",
+    "xtick.color": "#C8D8E8",
+    "ytick.color": "#C8D8E8",
+    "text.color": "#C8D8E8",
+    "grid.color": "#1E2D3D",
+    "grid.linestyle": "--",
+    "grid.alpha": 0.5,
+    "font.family": "DejaVu Sans",
+}
+ACCENT = "#00C9A7"
+ACCENT2 = "#FF6B6B"
+ACCENT3 = "#FFD93D"
+ACCENT4 = "#A78BFA"
+
+plt.rcParams.update(PLOT_STYLE)
+
+def load_sheet(sheet_name):
+    df = pd.read_excel(EXCEL_FILE, sheet_name=sheet_name, header=2)
+    df.columns = df.columns.str.strip()
+    needed = CONFOUNDERS + [TREATMENT, OUTCOME, YEAR_COL, COUNTRY_COL]
+    df = df.dropna(subset=needed)
+    df[TREATMENT] = df[TREATMENT].astype(int)
+    df[OUTCOME] = df[OUTCOME].astype(float)
+    return df
+
+def temporal_split(df, cutoff=TRAIN_CUTOFF):
+    train = df[df[YEAR_COL] <= cutoff].copy()
+    test = df[df[YEAR_COL] > cutoff].copy()
+    return train, test
+
+def double_ml_ate(df, n_folds=5):
+    """
+    Double Machine Learning (DML) — Partial Linear Model
+    Causal identification strategy:
+      Treatment  D = AWS_Adoption  (binary)
+      Outcome    Y = Conflict_Count
+      Confounders X = Military_Exp, GDP, AI_Readiness, Border_Disputes
+
+    Step 1: Residualise Y on X  →  Y_tilde = Y - E[Y|X]
+    Step 2: Residualise D on X  →  D_tilde = D - E[D|X]
+    Step 3: OLS of Y_tilde on D_tilde  →  ATE estimate
+
+    Identification assumption: conditional independence —
+    given observed confounders X, AWS adoption is uncorrelated
+    with unobserved determinants of conflict escalation.
+    """
+    X = df[CONFOUNDERS].values
+    D = df[TREATMENT].values.astype(float)
+    Y = df[OUTCOME].values.astype(float)
+
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    Y_res = np.zeros(len(Y))
+    D_res = np.zeros(len(D))
+
+    kf = KFold(n_splits=n_folds, shuffle=True, random_state=42)
+
+    fold_scores_Y = []
+    fold_scores_D = []
+
+    for fold, (train_idx, val_idx) in enumerate(kf.split(X_scaled)):
+        X_tr, X_val = X_scaled[train_idx], X_scaled[val_idx]
+        Y_tr, Y_val = Y[train_idx], Y[val_idx]
+        D_tr, D_val = D[train_idx], D[val_idx]
+
+        model_Y = XGBRegressor(n_estimators=100, max_depth=4,
+                               learning_rate=0.1, random_state=42,
+                               verbosity=0)
+        model_Y.fit(X_tr, Y_tr)
+        Y_hat = model_Y.predict(X_val)
+        Y_res[val_idx] = Y_val - Y_hat
+        fold_scores_Y.append(r2_score(Y_val, Y_hat))
+
+        model_D = XGBClassifier(n_estimators=100, max_depth=4,
+                                learning_rate=0.1, random_state=42,
+                                use_label_encoder=False,
+                                eval_metric='logloss', verbosity=0)
+        model_D.fit(X_tr, D_tr.astype(int))
+        D_hat = model_D.predict_proba(X_val)[:, 1]
+        D_res[val_idx] = D_val - D_hat
+        fold_scores_D.append(r2_score(D_val, D_hat))
+
+    theta = np.dot(D_res, Y_res) / np.dot(D_res, D_res)
+
+    n = len(Y)
+    psi = (Y_res - theta * D_res) * D_res
+    var_theta = np.mean(psi ** 2) / (np.mean(D_res ** 2) ** 2 * n)
+    se = np.sqrt(var_theta)
+    ci_low = theta - 1.96 * se
+    ci_high = theta + 1.96 * se
+    z_stat = theta / se
+    p_val = 2 * (1 - _norm_cdf(abs(z_stat)))
+
+    return {
+        "ATE": theta,
+        "SE": se,
+        "CI_low": ci_low,
+        "CI_high": ci_high,
+        "Z": z_stat,
+        "p_value": p_val,
+        "Y_residuals": Y_res,
+        "D_residuals": D_res,
+        "fold_r2_Y": np.mean(fold_scores_Y),
+        "fold_r2_D": np.mean(fold_scores_D),
+    }
+
+def _norm_cdf(x):
+    return 0.5 * (1 + np.sign(x) * (1 - np.exp(-0.7854 * x ** 2 - 0.1472 * x ** 4)))
+
+def compute_country_cee(df):
+    """
+    Country-level Conflict Escalation Estimate (CEE).
+    For each country, fit a local partial linear model:
+      CEE_i = ATE_global * AWS_i + E[Y|X_i] - E[Y_baseline|X_i]
+    Simplified: CEE = predicted conflict given AWS adoption
+                    minus predicted conflict without AWS adoption,
+    averaged across all years for that country.
+    """
+    X = df[CONFOUNDERS].values
+    D = df[TREATMENT].values.astype(float)
+    Y = df[OUTCOME].values.astype(float)
+
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    model_Y = XGBRegressor(n_estimators=150, max_depth=4,
+                           learning_rate=0.05, random_state=42, verbosity=0)
+    model_Y.fit(X_scaled, Y)
+
+    model_D = XGBClassifier(n_estimators=150, max_depth=4,
+                            learning_rate=0.05, random_state=42,
+                            use_label_encoder=False,
+                            eval_metric='logloss', verbosity=0)
+    model_D.fit(X_scaled, D.astype(int))
+
+    X_aws1 = X_scaled.copy()
+    X_aws0 = X_scaled.copy()
+
+    Y_with_aws = model_Y.predict(X_aws1)
+    Y_without_aws = model_Y.predict(X_aws0)
+
+    d_prob = model_D.predict_proba(X_scaled)[:, 1]
+
+    df = df.copy()
+    df["CEE_raw"] = (Y_with_aws - Y_without_aws) * d_prob + Y_with_aws * D
+    df["Y_pred"] = model_Y.predict(X_scaled)
+
+    cee_min = df["CEE_raw"].min()
+    cee_max = df["CEE_raw"].max()
+    df["CEE"] = (df["CEE_raw"] - cee_min) / (cee_max - cee_min + 1e-9)
+    df["DSI"] = 1 - df["CEE"]
+
+    country_results = df.groupby(COUNTRY_COL).agg(
+        CEE=("CEE", "mean"),
+        DSI=("DSI", "mean"),
+        AWS_Adoption=(TREATMENT, "mean"),
+        Avg_Conflict=(OUTCOME, "mean")
+    ).reset_index()
+
+    country_results = country_results.sort_values("CEE", ascending=False).reset_index(drop=True)
+    return country_results, model_Y, model_D, scaler, df
+
+def shap_confounder_analysis(model_Y, X_train, label="Outcome Model"):
+    explainer = shap.TreeExplainer(model_Y)
+    shap_values = explainer.shap_values(X_train)
+    X_df = pd.DataFrame(X_train, columns=CONFOUNDERS)
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+    plt.sca(ax)
+    shap.summary_plot(shap_values, X_df, plot_type="dot", show=False)
+    plt.title(f"SHAP — Confounder Impact on Conflict Outcome\n{label}",
+              fontsize=12, fontweight="bold", pad=14, color="#C8D8E8")
+    plt.tight_layout()
+    fname = f"det_shap_outcome_{label.replace(' ', '_')}.png"
+    plt.savefig(fname, dpi=150, bbox_inches="tight", facecolor="#0F1923")
+    plt.close()
+    print(f"  Saved → {fname}")
+
+def plot_cee_dsi(country_results, label="Full Dataset"):
+    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+    fig.suptitle(f"Conflict Escalation Estimate & Deterrence Stability Index\n{label}",
+                 fontsize=13, fontweight="bold", y=1.01)
+
+    top_n = min(20, len(country_results))
+    cr = country_results.head(top_n)
+
+    colors_cee = [ACCENT2 if v > 0.5 else ACCENT for v in cr["CEE"]]
+    bars1 = axes[0].barh(cr[COUNTRY_COL], cr["CEE"],
+                         color=colors_cee, edgecolor="#0F1923", height=0.6)
+    axes[0].set_xlabel("CEE Score (higher = more escalation risk)", fontsize=10)
+    axes[0].set_title("Conflict Escalation Estimate (CEE)", fontsize=11, fontweight="bold")
+    axes[0].axvline(0.5, color=ACCENT3, lw=1.5, ls="--", alpha=0.7, label="Risk threshold (0.5)")
+    axes[0].legend(fontsize=8, facecolor="#1A2535", edgecolor="#3A4A5C")
+    axes[0].set_xlim([0, 1.05])
+    axes[0].invert_yaxis()
+    for bar, val in zip(bars1, cr["CEE"]):
+        axes[0].text(bar.get_width() + 0.01, bar.get_y() + bar.get_height() / 2,
+                     f"{val:.3f}", va="center", fontsize=7.5, color="#C8D8E8")
+
+    colors_dsi = [ACCENT if v > 0.5 else ACCENT2 for v in cr["DSI"]]
+    bars2 = axes[1].barh(cr[COUNTRY_COL], cr["DSI"],
+                         color=colors_dsi, edgecolor="#0F1923", height=0.6)
+    axes[1].set_xlabel("DSI Score (higher = more stable)", fontsize=10)
+    axes[1].set_title("Deterrence Stability Index (DSI)", fontsize=11, fontweight="bold")
+    axes[1].axvline(0.5, color=ACCENT3, lw=1.5, ls="--", alpha=0.7, label="Stability threshold (0.5)")
+    axes[1].legend(fontsize=8, facecolor="#1A2535", edgecolor="#3A4A5C")
+    axes[1].set_xlim([0, 1.05])
+    axes[1].invert_yaxis()
+    for bar, val in zip(bars2, cr["DSI"]):
+        axes[1].text(bar.get_width() + 0.01, bar.get_y() + bar.get_height() / 2,
+                     f"{val:.3f}", va="center", fontsize=7.5, color="#C8D8E8")
+
+    plt.tight_layout()
+    fname = f"det_plot1_cee_dsi_{label.replace(' ', '_')}.png"
+    plt.savefig(fname, dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  Saved → {fname}")
+
+def plot_ate_with_ci(results_train, results_test, label=""):
+    fig, ax = plt.subplots(figsize=(8, 5))
+    labels = ["Training Period\n(2010–2020)", "Test Period\n(2021–2024)"]
+    ates = [results_train["ATE"], results_test["ATE"]]
+    ci_lows = [results_train["CI_low"], results_test["CI_low"]]
+    ci_highs = [results_train["CI_high"], results_test["CI_high"]]
+    colors = [ACCENT, ACCENT3]
+    x = np.arange(len(labels))
+
+    for i, (ate, cl, ch, col) in enumerate(zip(ates, ci_lows, ci_highs, colors)):
+        ax.bar(x[i], ate, color=col, edgecolor="#0F1923", width=0.4, zorder=3, label=labels[i])
+        ax.errorbar(x[i], ate, yerr=[[ate - cl], [ch - ate]],
+                    fmt='none', color="white", capsize=8, capthick=2, lw=2, zorder=4)
+        ax.text(x[i], ch + 0.02, f"ATE={ate:.4f}\n95% CI [{cl:.3f}, {ch:.3f}]\np={results_train['p_value']:.4f}",
+                ha="center", fontsize=8, color="#C8D8E8")
+
+    ax.axhline(0, color=ACCENT2, lw=1.5, ls="--", alpha=0.8, label="No causal effect (ATE=0)")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=11)
+    ax.set_ylabel("Average Treatment Effect (ATE)\non Conflict Count", fontsize=10)
+    ax.set_title("DML Causal Estimate — Impact of AWS Adoption on Conflict Escalation\n(with 95% Confidence Intervals)",
+                 fontsize=11, fontweight="bold", pad=14)
+    ax.legend(fontsize=9, facecolor="#1A2535", edgecolor="#3A4A5C")
+    ax.grid(True, axis="y", zorder=0)
+    plt.tight_layout()
+    plt.savefig("det_plot2_ate_confidence_interval.png", dpi=150, bbox_inches="tight")
+    plt.close()
+    print("  Saved → det_plot2_ate_confidence_interval.png")
+
+def plot_residual_check(dml_result, label="Training"):
+    Y_res = dml_result["Y_residuals"]
+    D_res = dml_result["D_residuals"]
+    theta = dml_result["ATE"]
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    fig.suptitle(f"DML Residual Diagnostics — {label}", fontsize=12, fontweight="bold")
+
+    axes[0].scatter(D_res, Y_res, alpha=0.4, color=ACCENT, s=15, edgecolors="none")
+    x_line = np.linspace(D_res.min(), D_res.max(), 100)
+    axes[0].plot(x_line, theta * x_line, color=ACCENT2, lw=2,
+                 label=f"ATE slope = {theta:.4f}")
+    axes[0].axhline(0, color="#3A4A5C", lw=1, ls="--")
+    axes[0].axvline(0, color="#3A4A5C", lw=1, ls="--")
+    axes[0].set_xlabel("D residuals (AWS − E[AWS|X])", fontsize=10)
+    axes[0].set_ylabel("Y residuals (Conflict − E[Conflict|X])", fontsize=10)
+    axes[0].set_title("Residual Plot (DML Identification)", fontsize=10, fontweight="bold")
+    axes[0].legend(fontsize=9, facecolor="#1A2535", edgecolor="#3A4A5C")
+    axes[0].grid(True)
+
+    axes[1].hist(Y_res, bins=30, color=ACCENT4, edgecolor="#0F1923", alpha=0.85)
+    axes[1].axvline(0, color=ACCENT2, lw=2, ls="--", label="Zero residual")
+    axes[1].set_xlabel("Y Residuals", fontsize=10)
+    axes[1].set_ylabel("Frequency", fontsize=10)
+    axes[1].set_title("Distribution of Outcome Residuals", fontsize=10, fontweight="bold")
+    axes[1].legend(fontsize=9, facecolor="#1A2535", edgecolor="#3A4A5C")
+    axes[1].grid(True)
+
+    plt.tight_layout()
+    fname = f"det_plot3_residuals_{label.replace(' ', '_')}.png"
+    plt.savefig(fname, dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  Saved → {fname}")
+
+def plot_cee_scatter(country_results, label=""):
+    fig, ax = plt.subplots(figsize=(9, 6))
+    scatter = ax.scatter(
+        country_results["CEE"],
+        country_results["DSI"],
+        c=country_results["AWS_Adoption"],
+        cmap="RdYlGn",
+        s=80, edgecolors="#C8D8E8", linewidths=0.5, zorder=3, alpha=0.85
+    )
+    for _, row in country_results.iterrows():
+        ax.annotate(row[COUNTRY_COL],
+                    (row["CEE"], row["DSI"]),
+                    textcoords="offset points", xytext=(5, 4),
+                    fontsize=6.5, color="#C8D8E8", alpha=0.9)
+    ax.axvline(0.5, color=ACCENT3, lw=1.2, ls="--", alpha=0.6)
+    ax.axhline(0.5, color=ACCENT3, lw=1.2, ls="--", alpha=0.6)
+    ax.text(0.76, 0.76, "High Risk\nLow Stability", fontsize=8,
+            color=ACCENT2, ha="center", transform=ax.transAxes, alpha=0.7)
+    ax.text(0.26, 0.76, "Low Risk\nHigh Stability", fontsize=8,
+            color=ACCENT, ha="center", transform=ax.transAxes, alpha=0.7)
+    cbar = plt.colorbar(scatter, ax=ax)
+    cbar.set_label("AWS Adoption Rate", fontsize=9, color="#C8D8E8")
+    cbar.ax.yaxis.set_tick_params(color="#C8D8E8")
+    ax.set_xlabel("Conflict Escalation Estimate (CEE)", fontsize=11)
+    ax.set_ylabel("Deterrence Stability Index (DSI)", fontsize=11)
+    ax.set_title(f"CEE vs DSI — Strategic Risk Quadrant Map\n{label}",
+                 fontsize=12, fontweight="bold", pad=14)
+    ax.set_xlim([-0.05, 1.1])
+    ax.set_ylim([-0.05, 1.1])
+    ax.grid(True, zorder=0)
+    plt.tight_layout()
+    fname = f"det_plot4_cee_dsi_scatter_{label.replace(' ', '_')}.png"
+    plt.savefig(fname, dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  Saved → {fname}")
+
+def plot_temporal_cee(df_with_cee, label=""):
+    annual = df_with_cee.groupby(YEAR_COL)["CEE"].mean().reset_index()
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.plot(annual[YEAR_COL], annual["CEE"], color=ACCENT, lw=2.5, marker="o",
+            markersize=6, markerfacecolor=ACCENT2, markeredgecolor="white", markeredgewidth=1.2)
+    ax.fill_between(annual[YEAR_COL], annual["CEE"], alpha=0.15, color=ACCENT)
+    ax.axvline(2017, color=ACCENT3, lw=1.5, ls="--", alpha=0.7,
+               label="2017 — Oxford AI Readiness data begins (OBS)")
+    ax.axvline(TRAIN_CUTOFF, color=ACCENT4, lw=1.5, ls="--", alpha=0.7,
+               label=f"{TRAIN_CUTOFF} — Temporal split cutoff")
+    ax.set_xlabel("Year", fontsize=11)
+    ax.set_ylabel("Mean CEE (across all countries)", fontsize=11)
+    ax.set_title(f"Temporal Trend — Conflict Escalation Estimate (CEE)\n{label}",
+                 fontsize=12, fontweight="bold", pad=14)
+    ax.legend(fontsize=9, facecolor="#1A2535", edgecolor="#3A4A5C")
+    ax.grid(True)
+    plt.tight_layout()
+    fname = f"det_plot5_temporal_cee_{label.replace(' ', '_')}.png"
+    plt.savefig(fname, dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  Saved → {fname}")
+
+def print_dml_results(res, label=""):
+    print(f"\n  DML RESULTS — {label}")
+    print(f"  {'ATE (causal effect)':35} {res['ATE']:>10.6f}")
+    print(f"  {'Standard Error':35} {res['SE']:>10.6f}")
+    print(f"  {'95% CI':35} [{res['CI_low']:.6f},  {res['CI_high']:.6f}]")
+    print(f"  {'Z-statistic':35} {res['Z']:>10.4f}")
+    print(f"  {'p-value':35} {res['p_value']:>10.4f}")
+    print(f"  {'Outcome model R² (CV)':35} {res['fold_r2_Y']:>10.4f}")
+    print(f"  {'Treatment model R² (CV)':35} {res['fold_r2_D']:>10.4f}")
+    sig = "SIGNIFICANT" if res["p_value"] < 0.05 else "NOT SIGNIFICANT at 0.05"
+    direction = "ESCALATORY" if res["ATE"] > 0 else "STABILISING"
+    print(f"  {'Statistical significance':35} {sig}")
+    print(f"  {'Causal direction':35} {direction}")
+
+print("\n" + "="*62)
+print("  DPAF DETERRENCE MODEL — DOUBLE ML CAUSAL PIPELINE")
+print("="*62)
+
+print("\n[1/6] Loading datasets...")
+df_int = load_sheet(SHEET_INT)
+df_ext = load_sheet(SHEET_EXT)
+print(f"  Internal : {len(df_int)} rows  |  External : {len(df_ext)} rows")
+
+print(f"\n[2/6] Temporal split (train <= {TRAIN_CUTOFF}, test > {TRAIN_CUTOFF})...")
+df_train, df_test = temporal_split(df_int)
+print(f"  Train : {len(df_train)} rows  |  Test : {len(df_test)} rows")
+
+print("\n[3/6] Running Double ML — causal ATE estimation...")
+print("  Causal model: Y (Conflict_Count) ~ theta * D (AWS_Adoption) + g(X)")
+print("  Confounders X: Military_Exp, GDP, AI_Readiness, Border_Disputes")
+print("  Method: Cross-fitted DML with XGBoost nuisance models\n")
+
+dml_train = double_ml_ate(df_train, n_folds=5)
+print_dml_results(dml_train, "Training Period (2010–2020)")
+
+dml_test = double_ml_ate(df_test, n_folds=5)
+print_dml_results(dml_test, "Test Period (2021–2024)")
+
+dml_full = double_ml_ate(df_int, n_folds=5)
+print_dml_results(dml_full, "Full Internal Dataset (2010–2024)")
+
+print("\n[4/6] Computing Country-Level CEE and DSI...")
+country_results_int, model_Y, model_D, scaler, df_int_cee = compute_country_cee(df_int)
+country_results_ext, _, _, _, df_ext_cee = compute_country_cee(df_ext)
+
+print("\n  COUNTRY-LEVEL RESULTS (Internal — sorted by CEE):")
+print(f"  {'Country':<22} {'CEE':>8} {'DSI':>8} {'AWS':>6} {'Avg Conflict':>14}")
+print("  " + "-"*62)
+for _, row in country_results_int.iterrows():
+    print(f"  {row[COUNTRY_COL]:<22} {row['CEE']:>8.4f} {row['DSI']:>8.4f} "
+          f"{row['AWS_Adoption']:>6.2f} {row['Avg_Conflict']:>14.2f}")
+
+print("\n  COUNTRY-LEVEL RESULTS (External — sorted by CEE):")
+print(f"  {'Country':<22} {'CEE':>8} {'DSI':>8} {'AWS':>6} {'Avg Conflict':>14}")
+print("  " + "-"*62)
+for _, row in country_results_ext.iterrows():
+    print(f"  {row[COUNTRY_COL]:<22} {row['CEE']:>8.4f} {row['DSI']:>8.4f} "
+          f"{row['AWS_Adoption']:>6.2f} {row['Avg_Conflict']:>14.2f}")
+
+country_results_int.to_csv("deterrence_results_internal.csv", index=False)
+country_results_ext.to_csv("deterrence_results_external.csv", index=False)
+print("\n  Saved → deterrence_results_internal.csv")
+print("  Saved → deterrence_results_external.csv")
+
+print("\n[5/6] Generating plots...")
+X_train_scaled = scaler.transform(df_train[CONFOUNDERS].values)
+shap_confounder_analysis(model_Y, X_train_scaled, "Training Data")
+
+plot_ate_with_ci(dml_train, dml_test)
+plot_residual_check(dml_train, "Training_2010-2020")
+plot_residual_check(dml_test, "Test_2021-2024")
+plot_cee_dsi(country_results_int, "Internal Countries")
+plot_cee_dsi(country_results_ext, "External Countries")
+plot_cee_scatter(country_results_int, "Internal Countries")
+plot_cee_scatter(country_results_ext, "External Countries")
+plot_temporal_cee(df_int_cee, "Internal Dataset")
+
+print("\n[6/6] FINAL SUMMARY")
+print("="*62)
+print(f"  {'DML ATE (full dataset)':40} {dml_full['ATE']:>10.6f}")
+print(f"  {'Standard Error':40} {dml_full['SE']:>10.6f}")
+print(f"  {'95% Confidence Interval':40} [{dml_full['CI_low']:.4f}, {dml_full['CI_high']:.4f}]")
+print(f"  {'p-value':40} {dml_full['p_value']:>10.4f}")
+print(f"  {'Causal direction':40} {'ESCALATORY' if dml_full['ATE'] > 0 else 'STABILISING'}")
+print("="*62)
+
+if dml_full["ATE"] > 0:
+    print("\n  INTERPRETATION: AWS adoption has a POSITIVE causal effect on conflict")
+    print("  escalation. Higher AWS capability is associated with increased conflict")
+    print("  risk after controlling for military expenditure, GDP, AI readiness,")
+    print("  and border disputes.")
+else:
+    print("\n  INTERPRETATION: AWS adoption has a NEGATIVE causal effect on conflict")
+    print("  escalation. Higher AWS capability is associated with reduced conflict")
+    print("  risk after co
